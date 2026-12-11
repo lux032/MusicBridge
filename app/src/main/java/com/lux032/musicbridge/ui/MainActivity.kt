@@ -422,7 +422,6 @@ fun MusicBridgeApp(
                 }
                 AllAlbumsSection(
                     albums = if (state.albumSearchQuery.isBlank()) state.allAlbums else state.albumSearchResults,
-                    selectedAlbum = state.selectedAlbum,
                     searchQuery = state.albumSearchQuery,
                     isSearchLoading = state.isAlbumSearchLoading,
                     sortOption = state.albumSortOption,
@@ -778,7 +777,6 @@ fun MusicBridgeApp(
                         ArtistAlbumsSection(
                             artist = state.selectedArtist,
                             isResolving = state.isResolvingArtist,
-                            selectedAlbum = state.selectedAlbum,
                             outputTargetName = state.selectedPlaybackTarget.displayName,
                             isPlaybackLoading = state.isPlaybackCommandLoading,
                             isFavoriteLoading = state.isFavoriteMutationLoading,
@@ -845,7 +843,6 @@ fun MusicBridgeApp(
                         AlbumCollectionSection(
                             title = Strings.favoriteAlbumsCollection,
                             albums = state.favoriteAlbums,
-                            selectedAlbum = state.selectedAlbum,
                             bottomContentPadding = contentBottomPadding,
                             gridState = favoriteGridState,
                             onBack = state::navigateBack,
@@ -881,7 +878,6 @@ fun MusicBridgeApp(
                         AlbumCollectionSection(
                             title = Strings.recentAdded,
                             albums = visibleRecentAdded,
-                            selectedAlbum = state.selectedAlbum,
                             bottomContentPadding = contentBottomPadding,
                             gridState = recentAddedGridState,
                             hasMore = visibleRecentAdded.size < state.recentAddedAlbums.size,
@@ -1013,7 +1009,6 @@ fun MusicBridgeApp(
                         recentPlayedAlbums = state.recentPlayedAlbums,
                         favoriteAlbums = state.favoriteAlbums,
                         recentAddedAlbums = state.recentAddedAlbums,
-                        selectedAlbum = state.selectedAlbum,
                         playbackTarget = state.selectedPlaybackTarget,
                         sonosRooms = state.sonosRooms,
                         isRoomScanning = state.isSonosLoading,

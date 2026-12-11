@@ -123,6 +123,18 @@ private val RELEASE_DATE_PATTERN = Regex("""^(\d{4})(?:[-./]?(\d{1,2})(?:[-./]?(
 private data class ReleaseDateParts(val year: Int, val month: Int?, val day: Int?)
 
 /**
+ * True when [releaseDate] starts with a valid 4-digit year compatible with [year]
+ * (matching [year] when present). Rejects unparseable strings and dates contradicting an edited year.
+ */
+internal fun isReleaseDateCompatibleWithYear(releaseDate: String?, year: Int?): Boolean {
+    val trimmed = releaseDate?.trim()?.takeIf(String::isNotEmpty) ?: return false
+    val match = RELEASE_DATE_PATTERN.find(trimmed) ?: return false
+    val dateYear = match.groupValues[1].toIntOrNull()?.takeIf { it in 1..9999 } ?: return false
+    val validYear = year?.takeIf { it in 1..9999 }
+    return validYear == null || dateYear == validYear
+}
+
+/**
  * Extracts year/month/day for sorting and display: a [MusicAlbum.year] that contradicts the
  * tagged date's year wins (user-edited value), and an album without a usable date falls back
  * to its year. Null when neither exists.
@@ -211,8 +223,24 @@ internal fun MusicTrack.albumTrackRowPerformerSummary(album: MusicAlbum, compact
     return artistName?.takeIf(String::isNotBlank) ?: names.joinToString(", ").takeIf(String::isNotEmpty)
 }
 
-/** Sorts by [releaseSortKey] (keys computed once); undated albums always last, ties by title. */
-fun List<MusicAlbum>.sortedByRelease(newestFirst: Boolean): List<MusicAlbum> {
+/**
+ * Sorts by [releaseSortKey] (keys computed once); undated albums always last.
+ * When [preserveOrderOnTie] is true, equal keys keep their input order (preserving server-side
+ * ordering when month/day precision is absent); otherwise ties break alphabetically by title.
+ */
+fun List<MusicAlbum>.sortedByRelease(
+    newestFirst: Boolean,
+    preserveOrderOnTie: Boolean = false,
+): List<MusicAlbum> {
+    if (preserveOrderOnTie) {
+        val keyed = mapIndexed { index, album -> Triple(album, album.releaseSortKey(), index) }
+        val byKey: Comparator<Triple<MusicAlbum, Int?, Int>> = if (newestFirst) {
+            compareByDescending(nullsFirst()) { it.second }
+        } else {
+            compareBy(nullsLast()) { it.second }
+        }
+        return keyed.sortedWith(byKey.thenBy { it.third }).map { it.first }
+    }
     val keyed = map { Triple(it, it.releaseSortKey(), it.title.lowercase()) }
     val byKey: Comparator<Triple<MusicAlbum, Int?, String>> = if (newestFirst) {
         compareByDescending(nullsFirst()) { it.second }
@@ -220,6 +248,21 @@ fun List<MusicAlbum>.sortedByRelease(newestFirst: Boolean): List<MusicAlbum> {
         compareBy(nullsLast()) { it.second }
     }
     return keyed.sortedWith(byKey.thenBy { it.third }).map { it.first }
+}
+
+/**
+ * Orders one artist-page release group newest-first. When a legacy server omitted `releaseDate`
+ * on `releases[]` and backfill still left year-only gaps in this group, retains the server's
+ * original full-date ordering so partially recovered cache dates cannot invert newer releases.
+ */
+internal fun orderArtistGroupReleases(
+    albums: List<MusicAlbum>,
+    hasLegacyOmittedReleaseDates: Boolean,
+): List<MusicAlbum> {
+    if (hasLegacyOmittedReleaseDates && albums.any { it.year != null && it.releaseDate.isNullOrBlank() }) {
+        return albums
+    }
+    return albums.sortedByRelease(newestFirst = true, preserveOrderOnTie = true)
 }
 
 /** Decade buckets for filtering the album grid by release year. Albums with no year

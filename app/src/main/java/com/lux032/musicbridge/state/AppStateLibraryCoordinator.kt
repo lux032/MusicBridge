@@ -334,19 +334,26 @@ internal class AppStateLibraryCoordinator(
                 val detail = client.fetchArtistDetail(artistId)
                 if (generation != artistResolveGeneration || state.selectedArtistKey != artistId) return@launch
                 val canonical = detail.artist
+                val hydratedAlbums = backfillArtistReleaseDates(
+                    sourceId = sourceId,
+                    remoteAlbums = detail.albums,
+                    localAlbums = local?.albums.orEmpty(),
+                    allAlbums = state.allAlbums,
+                )
                 state.artistTopTracks = detail.topTracks
                 state.artistTopTracksArePopular = detail.topTracksArePopular
                 state.artistTracksTotal = detail.tracksTotal
                 state.remoteArtist = ArtistSummary(
                     name = canonical.title,
                     coverUrl = canonical.thumbUrl,
-                    albumCount = detail.albums.size,
-                    albums = detail.albums,
+                    albumCount = hydratedAlbums.size,
+                    albums = hydratedAlbums,
                     ratingKey = canonical.ratingKey,
                     sourceId = sourceId,
                     userRating = canonical.userRating,
                     trackCount = canonical.trackCount,
                     appearanceAlbumKeys = detail.appearanceAlbumKeys,
+                    hasLegacyOmittedReleaseDates = !detail.hasServerReleaseDates,
                 )
                 // A merged (stale) id resolves to the canonical artist; follow it.
                 state.selectedArtistName = canonical.title
@@ -1414,3 +1421,81 @@ internal fun MusicArtist.toArtistSummary(): ArtistSummary = ArtistSummary(
     userRating = userRating,
     trackCount = trackCount,
 )
+
+/**
+ * Fills missing [MusicAlbum.releaseDate] values on remote artist releases (e.g. appearance
+ * albums omitted from `albums[]` on older 032 servers) using locally synced library records,
+ * without overwriting dates already returned by the server or applying dates whose year
+ * contradicts the remote album's year.
+ */
+internal fun backfillArtistReleaseDates(
+    sourceId: String,
+    remoteAlbums: List<MusicAlbum>,
+    localAlbums: List<MusicAlbum>,
+    allAlbums: List<MusicAlbum>,
+): List<MusicAlbum> {
+    val missingKeys = remoteAlbums
+        .filter { it.releaseDate.isNullOrBlank() }
+        .mapTo(mutableSetOf()) { it.ratingKey }
+    if (missingKeys.isEmpty()) return remoteAlbums
+
+    // Artist-local lookup is already source-scoped and small; check it first and validate
+    // candidate date year before accepting so a stale local snapshot cannot hide a valid
+    // library entry or trigger an unnecessary full-library scan.
+    val localByKey = buildMap {
+        localAlbums.forEach { album ->
+            if (
+                album.ratingKey in missingKeys &&
+                (album.sourceId.isBlank() || album.sourceId == sourceId) &&
+                !album.releaseDate.isNullOrBlank()
+            ) {
+                put(album.ratingKey, album.releaseDate)
+            }
+        }
+    }
+
+    val afterLocal = remoteAlbums.map { album ->
+        if (!album.releaseDate.isNullOrBlank()) {
+            album
+        } else {
+            val localDate = localByKey[album.ratingKey]
+            if (isReleaseDateCompatibleWithYear(localDate, album.year)) {
+                album.copy(releaseDate = localDate)
+            } else {
+                album
+            }
+        }
+    }
+
+    val stillMissingKeys = afterLocal
+        .filter { it.releaseDate.isNullOrBlank() }
+        .mapTo(mutableSetOf()) { it.ratingKey }
+    if (stillMissingKeys.isEmpty() || sourceId.isBlank()) return afterLocal
+
+    // Library-wide fallback requires an exact sourceId match and only indexes unresolved keys.
+    val libraryByKey = HashMap<String, String>(stillMissingKeys.size)
+    for (album in allAlbums) {
+        if (
+            album.sourceId == sourceId &&
+            album.ratingKey in stillMissingKeys &&
+            !album.releaseDate.isNullOrBlank()
+        ) {
+            libraryByKey[album.ratingKey] = album.releaseDate
+            if (libraryByKey.size == stillMissingKeys.size) break
+        }
+    }
+    if (libraryByKey.isEmpty()) return afterLocal
+
+    return afterLocal.map { album ->
+        if (!album.releaseDate.isNullOrBlank()) {
+            album
+        } else {
+            val libraryDate = libraryByKey[album.ratingKey]
+            if (isReleaseDateCompatibleWithYear(libraryDate, album.year)) {
+                album.copy(releaseDate = libraryDate)
+            } else {
+                album
+            }
+        }
+    }
+}

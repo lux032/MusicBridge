@@ -21,6 +21,8 @@ data class ArtistSummary(
     val trackCount: Int? = null,
     /** 032: albums where the artist only sings some tracks (web "参与作品"). */
     val appearanceAlbumKeys: Set<String> = emptySet(),
+    /** True when remote `releases[]` omitted `releaseDate` (older 032 servers whose order is still full-date DESC). */
+    val hasLegacyOmittedReleaseDates: Boolean = false,
 ) {
     val isFavorite: Boolean
         get() = (userRating ?: 0f) > 0f

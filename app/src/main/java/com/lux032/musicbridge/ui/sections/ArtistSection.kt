@@ -576,7 +576,6 @@ internal fun BoxScope.VerticalIndexBar(
 @Composable
 internal fun ArtistAlbumsSection(
     artist: ArtistSummary?,
-    selectedAlbum: MusicAlbum?,
     outputTargetName: String,
     isPlaybackLoading: Boolean,
     isFavoriteLoading: Boolean,
@@ -652,20 +651,38 @@ internal fun ArtistAlbumsSection(
     // Shares the root now-playing tint so this page stays consistent with the mini player
     // and bottom bar.
     val palette = LocalArtworkPalette.current
-    val albumSections = remember(currentArtist.albums, currentArtist.appearanceAlbumKeys, layoutInfo.albumGridColumns) {
-        // Newest release date first; groupBy keeps that order inside each category.
+    val albumSections = remember(
+        currentArtist.albums,
+        currentArtist.appearanceAlbumKeys,
+        currentArtist.hasLegacyOmittedReleaseDates,
+        layoutInfo.albumGridColumns,
+    ) {
+        // Group first so partial legacy recovery in one group (e.g. an uncached release)
+        // does not suppress full-date sorting in groups whose dates are complete.
         currentArtist.albums
             .filterNot { it.ratingKey in currentArtist.appearanceAlbumKeys }
-            .sortedByRelease(newestFirst = true)
             .map { ClassifiedArtistAlbum(it, classifyArtistAlbum(it)) }
             .groupBy { it.classification.category }
-            .mapValues { (_, albums) -> albums.chunked(layoutInfo.albumGridColumns) }
+            .mapValues { (_, items) ->
+                val orderedAlbums = orderArtistGroupReleases(
+                    albums = items.map(ClassifiedArtistAlbum::album),
+                    hasLegacyOmittedReleaseDates = currentArtist.hasLegacyOmittedReleaseDates,
+                )
+                val byKey = items.associateBy { it.album.ratingKey }
+                orderedAlbums.mapNotNull { byKey[it.ratingKey] }.chunked(layoutInfo.albumGridColumns)
+            }
     }
     // Web "参与作品": releases where the artist only sings some tracks (032 only).
-    val appearanceRows = remember(currentArtist.albums, currentArtist.appearanceAlbumKeys, layoutInfo.albumGridColumns) {
-        currentArtist.albums
-            .filter { it.ratingKey in currentArtist.appearanceAlbumKeys }
-            .sortedByRelease(newestFirst = true)
+    val appearanceRows = remember(
+        currentArtist.albums,
+        currentArtist.appearanceAlbumKeys,
+        currentArtist.hasLegacyOmittedReleaseDates,
+        layoutInfo.albumGridColumns,
+    ) {
+        orderArtistGroupReleases(
+            albums = currentArtist.albums.filter { it.ratingKey in currentArtist.appearanceAlbumKeys },
+            hasLegacyOmittedReleaseDates = currentArtist.hasLegacyOmittedReleaseDates,
+        )
             .map { ClassifiedArtistAlbum(it, classifyArtistAlbum(it)) }
             .chunked(layoutInfo.albumGridColumns)
     }
@@ -831,7 +848,6 @@ internal fun ArtistAlbumsSection(
                             Box(modifier = Modifier.weight(1f)) {
                                 AlbumCoverCard(
                                     album = album,
-                                    selected = selectedAlbum?.ratingKey == album.ratingKey,
                                     onClick = { onAlbumClick(album) },
                                     onQueueAction = { onAlbumQueueAction(album, it) },
                                     onPlay = { onPlayAlbum(album) },

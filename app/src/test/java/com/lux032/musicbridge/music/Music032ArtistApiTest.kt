@@ -137,4 +137,65 @@ class Music032ArtistApiTest {
         assertEquals(0L, track.viewCount)
         assertNull(track.lastViewedAtEpochSeconds)
     }
+
+    @Test fun detailBackfillsMissingReleaseDatesFromSiblingAlbums() = withServer { server, client ->
+        server.createContext("/api/v1/artists/1") { exchange ->
+            val body = """
+                {
+                  "artist":{"id":1,"name":"Artist"},
+                  "albums":[
+                    {"id":10,"title":"Alpha Jan","year":2026,"releaseDate":"2026-01-15"},
+                    {"id":11,"title":"Zeta Dec","year":2026,"releaseDate":"","originalReleaseDate":"2026-12-01"},
+                    {"id":12,"title":"Fresh Server","year":2026,"releaseDate":"2026-02-01"}
+                  ],
+                  "releases":[
+                    {"id":10,"title":"Alpha Jan","year":2026,"releaseDate":"","relation":"personal"},
+                    {"id":11,"title":"Zeta Dec","year":2026,"releaseDate":null,"relation":"personal"},
+                    {"id":12,"title":"Fresh Server","year":2026,"releaseDate":"2026-09-20","relation":"personal"},
+                    {"id":13,"title":"Guest Track","year":2026,"releaseDate":"","relation":"appearance"}
+                  ],
+                  "topTracks":[],
+                  "tracksTotal":0
+                }
+            """.trimIndent()
+            exchange.sendResponseHeaders(200, body.toByteArray().size.toLong())
+            exchange.responseBody.use { it.write(body.toByteArray()) }
+        }
+        runBlocking {
+            val detail = client.fetchArtistDetail("1")
+            val datesById = detail.albums.associate { it.ratingKey to it.releaseDate }
+            assertEquals("2026-01-15", datesById["10"])
+            assertEquals("2026-12-01", datesById["11"])
+            // Release-level date takes precedence over sibling albums[].
+            assertEquals("2026-09-20", datesById["12"])
+            assertNull(datesById["13"])
+            assertEquals(setOf("13"), detail.appearanceAlbumKeys)
+            assertTrue(detail.hasServerReleaseDates)
+        }
+    }
+
+    @Test fun detailMarksLegacyOmittedReleaseDatesWhenAllReleasesLackDates() = withServer { server, client ->
+        server.createContext("/api/v1/artists/1") { exchange ->
+            val body = """
+                {
+                  "artist":{"id":1,"name":"Artist"},
+                  "albums":[{"id":10,"title":"Alpha Jan","year":2026,"releaseDate":"2026-01-15"}],
+                  "releases":[
+                    {"id":11,"title":"Guest Dec","year":2026,"releaseDate":"","relation":"appearance"},
+                    {"id":10,"title":"Alpha Jan","year":2026,"releaseDate":"","relation":"personal"}
+                  ],
+                  "topTracks":[],
+                  "tracksTotal":0
+                }
+            """.trimIndent()
+            exchange.sendResponseHeaders(200, body.toByteArray().size.toLong())
+            exchange.responseBody.use { it.write(body.toByteArray()) }
+        }
+        runBlocking {
+            val detail = client.fetchArtistDetail("1")
+            assertFalse(detail.hasServerReleaseDates)
+            assertEquals("2026-01-15", detail.albums.first { it.ratingKey == "10" }.releaseDate)
+            assertNull(detail.albums.first { it.ratingKey == "11" }.releaseDate)
+        }
+    }
 }

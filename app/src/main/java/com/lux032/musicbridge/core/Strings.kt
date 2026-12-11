@@ -99,7 +99,6 @@ object Strings {
     val albumsSynced get() = if (isZhCN) { count: Int -> "已同步 $count 张专辑" } else { count: Int -> "$count albums synced" }
     val view get() = if (isZhCN) "查看" else "View"
     val recentPlayed get() = if (isZhCN) "最近播放" else "Recently Played"
-    val currentViewing get() = if (isZhCN) "当前浏览" else "Now Viewing"
     val unknownArtist get() = if (isZhCN) "未知艺人" else "Unknown Artist"
     val favoriteAlbums get() = if (isZhCN) "收藏专辑" else "Favorite Albums"
     val viewAll get() = if (isZhCN) "查看全部" else "View All"

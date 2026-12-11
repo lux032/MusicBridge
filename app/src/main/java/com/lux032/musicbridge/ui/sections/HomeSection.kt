@@ -58,7 +58,6 @@ internal fun HomeSection(
     recentPlayedAlbums: List<MusicAlbum>,
     favoriteAlbums: List<MusicAlbum>,
     recentAddedAlbums: List<MusicAlbum>,
-    selectedAlbum: MusicAlbum?,
     playbackTarget: PlaybackTarget,
     sonosRooms: List<SonosRoom>,
     isRoomScanning: Boolean,
@@ -200,7 +199,6 @@ internal fun HomeSection(
                         item(key = "home-recent-played", contentType = "album-shelf") {
                             RecentPlayedShelfSection(
                                 albums = recentPlayedAlbums.take(20),
-                                selectedAlbum = selectedAlbum,
                                 onAlbumClick = onAlbumClick,
                                 onAlbumQueueAction = onAlbumQueueAction,
                                 onPlayAlbum = onPlayAlbum,
@@ -218,7 +216,6 @@ internal fun HomeSection(
                             title = Strings.favoriteAlbums,
                             albums = favoriteAlbums.take(layoutInfo.homePreviewItemCount),
                             columns = layoutInfo.homePreviewColumns,
-                            selectedAlbum = selectedAlbum,
                             actionLabel = Strings.viewAll,
                             onAction = onOpenFavorites,
                             onAlbumClick = onAlbumClick,
@@ -232,7 +229,6 @@ internal fun HomeSection(
                             title = Strings.recentAdded,
                             albums = recentAddedAlbums.take(layoutInfo.homePreviewItemCount),
                             columns = layoutInfo.homePreviewColumns,
-                            selectedAlbum = selectedAlbum,
                             actionLabel = Strings.viewAll,
                             onAction = onOpenRecentAdded,
                             onAlbumClick = onAlbumClick,
@@ -262,7 +258,6 @@ internal fun HomeSection(
 @Composable
 private fun RecentPlayedShelfSection(
     albums: List<MusicAlbum>,
-    selectedAlbum: MusicAlbum?,
     onAlbumClick: (MusicAlbum) -> Unit,
     onAlbumQueueAction: (MusicAlbum, QueuePlacement) -> Unit,
     onPlayAlbum: ((MusicAlbum) -> Unit)? = null,
@@ -509,7 +504,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumPreviewGridItems
     title: String,
     albums: List<MusicAlbum>,
     columns: Int,
-    selectedAlbum: MusicAlbum?,
     actionLabel: String,
     onAction: () -> Unit,
     onAlbumClick: (MusicAlbum) -> Unit,
@@ -539,7 +533,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumPreviewGridItems
                     Box(modifier = Modifier.weight(1f)) {
                         AlbumCoverCard(
                             album = album,
-                            selected = selectedAlbum?.ratingKey == album.ratingKey,
                             onClick = { onAlbumClick(album) },
                             onQueueAction = { onAlbumQueueAction(album, it) },
                             onPlay = onPlayAlbum?.let { playAction -> { playAction(album) } },
@@ -559,7 +552,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumPreviewGridItems
 internal fun AlbumCollectionSection(
     title: String,
     albums: List<MusicAlbum>,
-    selectedAlbum: MusicAlbum?,
     bottomContentPadding: androidx.compose.ui.unit.Dp,
     gridState: LazyGridState = rememberLazyGridState(),
     hasMore: Boolean = false,
@@ -636,7 +628,6 @@ internal fun AlbumCollectionSection(
             Box(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                 AlbumCoverCard(
                     album = album,
-                    selected = selectedAlbum?.ratingKey == album.ratingKey,
                     onClick = { onAlbumClick(album) },
                     onQueueAction = { onAlbumQueueAction(album, it) },
                     onPlay = { onPlayAlbum(album) },
@@ -650,7 +641,6 @@ internal fun AlbumCollectionSection(
 @Composable
 internal fun AllAlbumsSection(
     albums: List<MusicAlbum>,
-    selectedAlbum: MusicAlbum?,
     searchQuery: String,
     isSearchLoading: Boolean,
     sortOption: AlbumSortOption,
@@ -833,7 +823,6 @@ internal fun AllAlbumsSection(
                         Box(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                             AlbumCoverCard(
                                 album = album,
-                                selected = selectedAlbum?.ratingKey == album.ratingKey,
                                 onClick = { onAlbumClick(album) },
                                 onQueueAction = { onAlbumQueueAction(album, it) },
                                 onPlay = { onPlayAlbum(album) },
@@ -851,7 +840,6 @@ internal fun AllAlbumsSection(
                     Box(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                         AlbumCoverCard(
                             album = album,
-                            selected = selectedAlbum?.ratingKey == album.ratingKey,
                             onClick = { onAlbumClick(album) },
                             onQueueAction = { onAlbumQueueAction(album, it) },
                             onPlay = { onPlayAlbum(album) },

@@ -107,11 +107,17 @@ internal object Music032Json {
             subformat = subformat,
             // sync/albums sends the effective date; album/artist detail sends the raw
             // releaseDate with originalReleaseDate as the fallback.
-            releaseDate = value.optString("releaseDate").trim().ifBlank { null }
-                ?: value.optString("originalReleaseDate").trim().ifBlank { null },
+            releaseDate = parseAlbumReleaseDate(value),
             artists = parseArtistRefs(value.optJSONArray("artists")),
             discCount = value.optInt("discCount").takeIf { it > 0 },
         )
+    }
+
+    /** Extracts the album's release date, falling back to originalReleaseDate while ignoring JSON null. */
+    fun parseAlbumReleaseDate(value: JSONObject): String? {
+        fun nonBlank(key: String): String? =
+            if (value.isNull(key)) null else value.optString(key).trim().ifBlank { null }
+        return nonBlank("releaseDate") ?: nonBlank("originalReleaseDate")
     }
 
     /** `artists: [{id, name}]` on albums and tracks; entries without a valid id are dropped. */

@@ -61,9 +61,32 @@ class Music032Client(
         val artist = root.optJSONObject("artist")?.let { parseArtist(it) }
             ?: error("未找到歌手")
         val releases = root.optJSONArray("releases").toObjects()
+        val parsedReleases = releases.map(::parseAlbum)
+        val hasServerReleaseDates = parsedReleases.any { !it.releaseDate.isNullOrBlank() }
+        // Older 032 servers omitted releaseDate on releases[] (hydrateAlbums) while still
+        // returning it on sibling albums[] (albumByIDSelect); backfill by id when missing.
+        val albumsReleaseDates = if (parsedReleases.any { it.releaseDate.isNullOrBlank() }) {
+            buildMap {
+                root.optJSONArray("albums").toObjects().forEach { albumJson ->
+                    val albumId = albumJson.optLong("id").takeIf { it > 0L }?.toString() ?: return@forEach
+                    val date = Music032Json.parseAlbumReleaseDate(albumJson) ?: return@forEach
+                    put(albumId, date)
+                }
+            }
+        } else {
+            emptyMap()
+        }
+        val hydratedReleases = if (albumsReleaseDates.isEmpty()) {
+            parsedReleases
+        } else {
+            parsedReleases.map { album ->
+                if (!album.releaseDate.isNullOrBlank()) album
+                else albumsReleaseDates[album.ratingKey]?.let { album.copy(releaseDate = it) } ?: album
+            }
+        }
         Music032ArtistDetail(
             artist = artist,
-            albums = releases.map(::parseAlbum),
+            albums = hydratedReleases,
             appearanceAlbumKeys = releases
                 .filter { it.optString("relation") == "appearance" }
                 .map { it.optLong("id").toString() }
@@ -71,6 +94,7 @@ class Music032Client(
             topTracks = root.optJSONArray("topTracks").toObjects().map(::parseTrack),
             topTracksArePopular = root.optBoolean("topTracksArePopular", false),
             tracksTotal = root.optInt("tracksTotal"),
+            hasServerReleaseDates = hasServerReleaseDates,
         )
     }
 
@@ -735,6 +759,7 @@ data class Music032ArtistDetail(
     val topTracks: List<MusicTrack>,
     val topTracksArePopular: Boolean = false,
     val tracksTotal: Int,
+    val hasServerReleaseDates: Boolean = true,
 )
 
 /** A track from an artist's credits page and the roles this artist had on it. */

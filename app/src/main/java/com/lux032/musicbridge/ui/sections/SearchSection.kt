@@ -1196,7 +1196,6 @@ private fun SearchCategoryBody(
                 }
                 AlbumCoverCard(
                     album = album,
-                    selected = false,
                     onClick = { onOpenAlbum(album) },
                     onQueueAction = { placement -> onEnqueueAlbum(album, placement) },
                     onPlay = { onPlayAlbum(album) },

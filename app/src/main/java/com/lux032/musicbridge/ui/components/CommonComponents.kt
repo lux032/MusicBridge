@@ -399,7 +399,6 @@ internal fun EmptyStateCard(
 @Composable
 internal fun AlbumCoverCard(
     album: MusicAlbum,
-    selected: Boolean,
     onClick: () -> Unit,
     onQueueAction: ((QueuePlacement) -> Unit)? = null,
     onPlay: (() -> Unit)? = null,
@@ -454,16 +453,6 @@ internal fun AlbumCoverCard(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = if (centerCaption) TextAlign.Center else TextAlign.Start,
                     )
-                    if (selected) {
-                        Text(
-                            text = Strings.currentViewing,
-                            modifier = Modifier.fillMaxWidth(),
-                            color = AppColors.TextTertiary,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = if (centerCaption) TextAlign.Center else TextAlign.Start,
-                        )
-                    }
                 }
             }
         }

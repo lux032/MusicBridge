@@ -6,8 +6,10 @@ import com.lux032.musicbridge.filterArtists
 import com.lux032.musicbridge.music.Music032Json
 import com.lux032.musicbridge.music.MusicAlbum
 import com.lux032.musicbridge.music.LibrarySection
+import com.lux032.musicbridge.orderArtistGroupReleases
 import com.lux032.musicbridge.releaseSortKey
 import com.lux032.musicbridge.sortedByRelease
+import com.lux032.musicbridge.backfillArtistReleaseDates
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -64,6 +66,102 @@ class AlbumReleaseSortTest {
             "https://example.org", "token", section, "032",
         )
         assertEquals("2004-02-02", detail.releaseDate)
+        val jsonNull = Music032Json.parseAlbum(
+            JSONObject("""{"id":3,"title":"C","year":2026,"releaseDate":null,"originalReleaseDate":"2026-12-01"}"""),
+            "https://example.org", "token", section, "032",
+        )
+        assertEquals("2026-12-01", jsonNull.releaseDate)
+    }
+
+    @Test fun sameYearSinglesSortDecemberBeforeJanuaryAndPreserveOrderOnTie() {
+        val singles = listOf(
+            album("Alpha Jan", 2026, "2026-01-15"),
+            album("Zeta Dec", 2026, "2026-12-01"),
+            album("Mid YearOnly", 2026, null),
+        )
+        assertEquals(
+            listOf("Zeta Dec", "Alpha Jan", "Mid YearOnly"),
+            singles.sortedByRelease(newestFirst = true, preserveOrderOnTie = true).map { it.title },
+        )
+
+        // When only year is available, preserveOrderOnTie keeps server-supplied order instead of A-Z.
+        val serverOrderedYearOnly = listOf(
+            album("Zeta Dec (no date)", 2026, null),
+            album("Alpha Jan (no date)", 2026, null),
+            album("Older", 2025, null),
+            album("Undated B", null, null),
+            album("Undated A", null, null),
+        )
+        assertEquals(
+            listOf("Zeta Dec (no date)", "Alpha Jan (no date)", "Older", "Undated B", "Undated A"),
+            serverOrderedYearOnly.sortedByRelease(newestFirst = true, preserveOrderOnTie = true).map { it.title },
+        )
+    }
+
+    @Test fun orderArtistGroupReleasesProtectsPartialLegacyRecoveryWhileSortingUpdatedServers() {
+        // Legacy server sent [Dec(omitted), Jan(omitted)], and local cache only had Jan's date.
+        val partiallyRecovered = listOf(
+            album("Guest Dec", 2026, null),
+            album("Guest Jan", 2026, "2026-01-15"),
+        )
+        assertEquals(
+            listOf("Guest Dec", "Guest Jan"),
+            orderArtistGroupReleases(partiallyRecovered, hasLegacyOmittedReleaseDates = true).map { it.title },
+        )
+        // On an updated server, a missing releaseDate is genuinely year-only and sorts after dated releases.
+        assertEquals(
+            listOf("Guest Jan", "Guest Dec"),
+            orderArtistGroupReleases(partiallyRecovered, hasLegacyOmittedReleaseDates = false).map { it.title },
+        )
+        // Legacy server where every release in the group recovered a date still sorts numerically.
+        val fullyRecovered = listOf(
+            album("Alpha Jan", 2026, "2026-01-15"),
+            album("Zeta Dec", 2026, "2026-12-01"),
+        )
+        assertEquals(
+            listOf("Zeta Dec", "Alpha Jan"),
+            orderArtistGroupReleases(fullyRecovered, hasLegacyOmittedReleaseDates = true).map { it.title },
+        )
+    }
+
+    @Test fun backfillArtistReleaseDatesUsesLocalLibraryWithoutOverridingServerOrContradictingYear() {
+        val remote = listOf(
+            album("Guest Dec", 2026, null).copy(ratingKey = "100", sourceId = "s1"),
+            album("Guest Jan", 2026, null).copy(ratingKey = "101", sourceId = "s1"),
+            album("Already Dated", 2026, "2026-08-08").copy(ratingKey = "102", sourceId = "s1"),
+            album("Year Edited", 2025, null).copy(ratingKey = "103", sourceId = "s1"),
+            album("Stale Local Fresh Library", 2026, null).copy(ratingKey = "104", sourceId = "s1"),
+            album("Wrong Source Collision", 2026, null).copy(ratingKey = "105", sourceId = "s1"),
+            album("Blank Source Collision", 2026, null).copy(ratingKey = "106", sourceId = "s1"),
+        )
+        val local = listOf(
+            album("Guest Dec", 2026, "2026-12-05").copy(ratingKey = "100", sourceId = "s1"),
+            // Stale 2025 date in artist snapshot must not mask a compatible 2026 library date.
+            album("Stale Local Fresh Library", 2025, "2025-05-01").copy(ratingKey = "104", sourceId = "s1"),
+        )
+        val all = listOf(
+            album("Guest Jan", 2026, "2026-01-10").copy(ratingKey = "101", sourceId = "s1"),
+            album("Already Dated", 2026, "2026-01-01").copy(ratingKey = "102", sourceId = "s1"),
+            // Cached year is null, but cached releaseDate's year (2020) contradicts remote year (2025).
+            album("Year Edited", null, "2020-05-01").copy(ratingKey = "103", sourceId = "s1"),
+            album("Stale Local Fresh Library", 2026, "2026-06-15").copy(ratingKey = "104", sourceId = "s1"),
+            album("Wrong Source Collision", 2026, "2026-11-11").copy(ratingKey = "105", sourceId = "s2"),
+            album("Blank Source Collision", 2026, "2026-10-10").copy(ratingKey = "106", sourceId = ""),
+        )
+
+        val result = backfillArtistReleaseDates("s1", remote, local, all)
+        assertEquals(
+            mapOf(
+                "100" to "2026-12-05",
+                "101" to "2026-01-10",
+                "102" to "2026-08-08",
+                "103" to null,
+                "104" to "2026-06-15",
+                "105" to null,
+                "106" to null,
+            ),
+            result.associate { it.ratingKey to it.releaseDate },
+        )
     }
 
     @Test fun legacyYearSortPreferenceMapsToReleaseDate() {
