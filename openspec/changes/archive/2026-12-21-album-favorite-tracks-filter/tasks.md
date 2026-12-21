@@ -16,4 +16,4 @@
 
 ## 4. 全量回归验证
 
-- [ ] 4.1 运行完整单元测试套件 `./gradlew :app:testDebugUnitTest`，确认所有新增与既有测试全部通过且无回归。
+- [x] 4.1 运行完整单元测试套件 `./gradlew :app:testDebugUnitTest`，确认所有新增与既有测试全部通过且无回归。
