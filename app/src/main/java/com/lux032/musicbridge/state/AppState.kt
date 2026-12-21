@@ -1216,6 +1216,12 @@ class AppState(
 
     fun toggleTrackFavorite(track: MusicTrack) = libraryCoordinator.toggleTrackFavorite(track)
 
+    fun setTrackFavorite(
+        track: MusicTrack,
+        targetFavorite: Boolean,
+        suppressActionMessage: Boolean = false,
+    ) = libraryCoordinator.setTrackFavorite(track, targetFavorite, suppressActionMessage)
+
     fun toggleArtistFavorite(artist: ArtistSummary) = libraryCoordinator.toggleArtistFavorite(artist)
 
     fun loadArtistTracks(artist: ArtistSummary) = libraryCoordinator.loadArtistTracks(artist)

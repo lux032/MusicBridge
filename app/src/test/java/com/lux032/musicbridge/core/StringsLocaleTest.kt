@@ -44,6 +44,11 @@ class StringsLocaleTest {
             applyLocale(locale)
             assertEquals("设置", Strings.settings)
             assertEquals("测试连接", Strings.testConnection)
+            assertEquals("全部", Strings.albumFilterAll)
+            assertEquals("暂无收藏单曲", Strings.albumFilterEmptyTitle)
+            assertEquals("查看全部曲目", Strings.albumFilterShowAllTracks)
+            assertEquals("已收藏 2 首", Strings.albumFilteredDiscCount(2))
+            assertEquals("已取消收藏「晴る」", Strings.albumTrackUnfavoritedNotice("晴る"))
         }
     }
 
@@ -55,6 +60,12 @@ class StringsLocaleTest {
             applyLocale(locale)
             assertEquals("Settings", Strings.settings)
             assertEquals("Test Connection", Strings.testConnection)
+            assertEquals("All", Strings.albumFilterAll)
+            assertEquals("No Favorite Tracks", Strings.albumFilterEmptyTitle)
+            assertEquals("Show all tracks", Strings.albumFilterShowAllTracks)
+            assertEquals("1 favorite", Strings.albumFilteredDiscCount(1))
+            assertEquals("2 favorites", Strings.albumFilteredDiscCount(2))
+            assertEquals("Removed \"Haru\" from favorites", Strings.albumTrackUnfavoritedNotice("Haru"))
         }
     }
 }

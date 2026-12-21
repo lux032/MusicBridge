@@ -34,6 +34,70 @@ internal class AppStateLibraryCoordinator(
     private var playlistDetailGeneration = 0L
     private var playlistSyncJob: Job? = null
     private var playlistSyncGeneration = 0L
+    private val trackFavoriteMutations = TrackFavoriteMutationController(
+        scope = state.scope,
+        applyInMemory = ::replaceTrackInMemory,
+        persistLocal = { updatedTrack ->
+            withContext(Dispatchers.IO) {
+                persistTrackFavoriteInLocalStore(updatedTrack)
+            }
+        },
+        syncRemote = { updatedTrack, targetFavorite ->
+            state.clientFor(updatedTrack.sourceId).setTrackFavorite(updatedTrack.ratingKey, targetFavorite)
+        },
+        onSyncResult = { request, outcome ->
+            val localFailure = outcome.localResult.exceptionOrNull()
+            val remoteFailure = outcome.remoteResult.exceptionOrNull()
+            when {
+                remoteFailure == null && localFailure == null -> {
+                    if (outcome.isLatestFeedback) {
+                        state.actionMessage = if (request.targetFavorite) {
+                            "已收藏单曲：${request.track.title}"
+                        } else {
+                            "已取消收藏单曲：${request.track.title}"
+                        }
+                    }
+                }
+                remoteFailure != null && remoteFailure.isNetworkOfflineError() -> {
+                    if (localFailure == null) {
+                        if (outcome.isLatestFeedback) {
+                            state.actionMessage = if (request.targetFavorite) {
+                                "已在本地收藏单曲（离线）"
+                            } else {
+                                "已在本地取消收藏（离线）"
+                            }
+                        }
+                    } else {
+                        val message = "本地保存收藏状态失败：${localFailure.message ?: "未知错误"}"
+                        if (outcome.isLatestFeedback) {
+                            state.errorMessage = message
+                        }
+                        if (request.suppressActionMessage) {
+                            state.notifyPlaylist("${request.track.title}：$message", isError = true)
+                        }
+                    }
+                }
+                remoteFailure != null -> {
+                    val message = remoteFailure.message ?: "未知错误"
+                    if (outcome.isLatestFeedback) {
+                        state.errorMessage = message
+                    }
+                    if (request.suppressActionMessage) {
+                        state.notifyPlaylist("${request.track.title}：$message", isError = true)
+                    }
+                }
+                localFailure != null -> {
+                    val message = "本地保存收藏状态失败：${localFailure.message ?: "未知错误"}"
+                    if (outcome.isLatestFeedback) {
+                        state.errorMessage = message
+                    }
+                    if (request.suppressActionMessage) {
+                        state.notifyPlaylist("${request.track.title}：$message", isError = true)
+                    }
+                }
+            }
+        },
+    )
 
     suspend fun loadAlbumsFromLocalStore() {
         val sourceId = state.connectionPreferences.id
@@ -965,6 +1029,10 @@ internal class AppStateLibraryCoordinator(
     }
 
     fun replaceTrackInState(updatedTrack: MusicTrack) {
+        trackFavoriteMutations.submitLocalOnly(updatedTrack)
+    }
+
+    private fun replaceTrackInMemory(updatedTrack: MusicTrack) {
         state.trackResult = state.trackResult?.let { current ->
             if (current.tracks.none { sameTrack(it, updatedTrack) }) {
                 current
@@ -987,34 +1055,21 @@ internal class AppStateLibraryCoordinator(
                 )
             }
         }
-        state.favoriteTracks = state.favoriteTracks.mapNotNull { track ->
+        val mappedFavorites = state.favoriteTracks.mapNotNull { track ->
             when {
                 !sameTrack(track, updatedTrack) -> track
                 updatedTrack.isFavorite -> updatedTrack
                 else -> null
             }
         }
-        state.scope.launch(Dispatchers.IO) {
-            if (updatedTrack.isFavorite) {
-                state.albumLocalStore.upsertFavoriteTrack(updatedTrack)
-            } else {
-                state.albumLocalStore.deleteFavoriteTrack(updatedTrack.sourceId, updatedTrack.ratingKey)
-            }
-            state.albumLocalStore.updateAlbumTrackFavoriteStatus(
-                updatedTrack.sourceId,
-                updatedTrack.ratingKey,
-                updatedTrack.userRating,
-            )
-            state.albumLocalStore.updatePlaylistTrackFavoriteStatus(
-                updatedTrack.sourceId,
-                updatedTrack.ratingKey,
-                updatedTrack.userRating,
-            )
-            state.albumLocalStore.updateDownloadedTrackFavoriteStatus(
-                updatedTrack.sourceId,
-                updatedTrack.ratingKey,
-                updatedTrack.userRating,
-            )
+        state.favoriteTracks = if (
+            updatedTrack.isFavorite &&
+            updatedTrack.sourceId == state.connectionPreferences.id &&
+            mappedFavorites.none { sameTrack(it, updatedTrack) }
+        ) {
+            listOf(updatedTrack) + mappedFavorites
+        } else {
+            mappedFavorites
         }
         state.miniPlayerState = state.miniPlayerState?.let { current ->
             if (current.tracks.none { sameTrack(it, updatedTrack) }) {
@@ -1033,6 +1088,29 @@ internal class AppStateLibraryCoordinator(
             }
         }
         state.searchCoordinator.syncTrackFavorite(updatedTrack)
+    }
+
+    private fun persistTrackFavoriteInLocalStore(updatedTrack: MusicTrack) {
+        if (updatedTrack.isFavorite) {
+            state.albumLocalStore.upsertFavoriteTrack(updatedTrack)
+        } else {
+            state.albumLocalStore.deleteFavoriteTrack(updatedTrack.sourceId, updatedTrack.ratingKey)
+        }
+        state.albumLocalStore.updateAlbumTrackFavoriteStatus(
+            updatedTrack.sourceId,
+            updatedTrack.ratingKey,
+            updatedTrack.userRating,
+        )
+        state.albumLocalStore.updatePlaylistTrackFavoriteStatus(
+            updatedTrack.sourceId,
+            updatedTrack.ratingKey,
+            updatedTrack.userRating,
+        )
+        state.albumLocalStore.updateDownloadedTrackFavoriteStatus(
+            updatedTrack.sourceId,
+            updatedTrack.ratingKey,
+            updatedTrack.userRating,
+        )
     }
 
     fun toggleAlbumFavorite(album: MusicAlbum) {
@@ -1231,39 +1309,23 @@ internal class AppStateLibraryCoordinator(
     }
 
     fun toggleTrackFavorite(track: MusicTrack) {
-        if (state.isFavoriteMutationLoading) return
+        setTrackFavorite(track, targetFavorite = !track.isFavorite, suppressActionMessage = false)
+    }
 
-        val targetFavorite = !track.isFavorite
-        state.isFavoriteMutationLoading = true
+    fun setTrackFavorite(
+        track: MusicTrack,
+        targetFavorite: Boolean,
+        suppressActionMessage: Boolean = false,
+    ) {
         state.errorMessage = null
-        state.actionMessage = null
-
-        // Update local memory and local database immediately (optimistic update)
-        val updatedTrack = track.copy(userRating = if (targetFavorite) 10f else null)
-        replaceTrackInState(updatedTrack)
-
-        state.scope.launch {
-            runCatching {
-                state.clientFor(track.sourceId).setTrackFavorite(track.ratingKey, targetFavorite)
-            }.onSuccess {
-                state.actionMessage = if (targetFavorite) {
-                    "已收藏单曲：${track.title}"
-                } else {
-                    "已取消收藏单曲：${track.title}"
-                }
-            }.onFailure { error ->
-                if (error.isNetworkOfflineError()) {
-                    state.actionMessage = if (targetFavorite) {
-                        "已在本地收藏单曲（离线）"
-                    } else {
-                        "已在本地取消收藏（离线）"
-                    }
-                } else {
-                    state.errorMessage = error.message ?: "未知错误"
-                }
-            }
-            state.isFavoriteMutationLoading = false
+        if (!suppressActionMessage) {
+            state.actionMessage = null
         }
+        trackFavoriteMutations.submit(
+            track = track,
+            targetFavorite = targetFavorite,
+            suppressActionMessage = suppressActionMessage,
+        )
     }
 
     private var artistLoadGeneration = 0L

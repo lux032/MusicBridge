@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.ripple
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animate
 import kotlinx.coroutines.Job
@@ -36,6 +37,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.lux032.musicbridge.storage.containsDownloadedTrack
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,15 +53,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -78,7 +84,6 @@ import com.lux032.musicbridge.music.MusicAlbum
 import com.lux032.musicbridge.music.AlbumTracksResult
 import com.lux032.musicbridge.music.MusicTrack
 import com.lux032.musicbridge.music.effectiveDiscCount
-import com.lux032.musicbridge.music.groupByDisc
 import com.lux032.musicbridge.music.isFavorite
 import com.lux032.musicbridge.music.isMultiDiscAlbum
 import com.lux032.musicbridge.music.playbackUrlIdentity
@@ -137,6 +142,7 @@ internal fun AlbumDetailSection(
     onArtistClick: (String?, List<ArtistRef>) -> Unit,
     onToggleAlbumFavorite: (MusicAlbum) -> Unit,
     onToggleTrackFavorite: (MusicTrack) -> Unit,
+    onUnfavoriteTrackInFilter: (MusicTrack) -> Unit = onToggleTrackFavorite,
     onQueueAlbum: (MusicAlbum, QueuePlacement) -> Unit,
     onQueueTrack: (MusicTrack, QueuePlacement) -> Unit,
     downloadedTrackKeys: Set<String> = emptySet(),
@@ -149,7 +155,7 @@ internal fun AlbumDetailSection(
     onPlayAlbum: (AlbumTracksResult) -> Unit,
     onPlayDisc: (MusicAlbum, AlbumDiscGroup<MusicTrack>) -> Unit = { _, _ -> },
     onQueueDisc: (MusicAlbum, AlbumDiscGroup<MusicTrack>, QueuePlacement) -> Unit = { _, _, _ -> },
-    onPlayTrack: (MusicAlbum, MusicTrack) -> Unit,
+    onPlayTrack: (MusicAlbum, List<MusicTrack>, Int) -> Unit,
     loadTrackWorks: suspend (MusicTrack) -> List<com.lux032.musicbridge.music.Music032TrackWork> = { emptyList() },
     loadWorkInfo: suspend (String, Long) -> com.lux032.musicbridge.music.Music032Work? = { _, _ -> null },
     loadTrackCredits: suspend (MusicTrack) -> List<com.lux032.musicbridge.music.TrackCredit> = { emptyList() },
@@ -168,9 +174,13 @@ internal fun AlbumDetailSection(
     }
 
     val layoutInfo = LocalAppLayoutInfo.current
+    val scope = rememberCoroutineScope()
     var showAlbumQueueMenu by remember { mutableStateOf(false) }
     var selectedInfoTrack by remember(currentTrackResult.album.sourceId, currentTrackResult.album.ratingKey) {
         mutableStateOf<MusicTrack?>(null)
+    }
+    var favoritesOnly by rememberSaveable(currentTrackResult.album.sourceId, currentTrackResult.album.ratingKey) {
+        mutableStateOf(false)
     }
     val isMultiDisc = remember(currentTrackResult) {
         isMultiDiscAlbum(currentTrackResult.album, currentTrackResult.tracks)
@@ -178,12 +188,55 @@ internal fun AlbumDetailSection(
     val discCount = remember(currentTrackResult) {
         effectiveDiscCount(currentTrackResult.album, currentTrackResult.tracks)
     }
-    val discGroups = remember(currentTrackResult, isMultiDisc) {
-        if (isMultiDisc) currentTrackResult.tracks.groupByDisc() else emptyList()
+    val presentation = remember(currentTrackResult, isMultiDisc, favoritesOnly) {
+        buildAlbumTrackPresentation(
+            tracks = currentTrackResult.tracks,
+            isMultiDisc = isMultiDisc,
+            favoritesOnly = favoritesOnly,
+        )
+    }
+    val showFilterBar = shouldShowAlbumFavoriteFilter(
+        totalTrackCount = presentation.totalCount,
+        favoritedTrackCount = presentation.favoritedCount,
+        isFilterActive = favoritesOnly,
+    )
+    val isScrolledPastHero by remember(layoutInfo.isWide, trackListState) {
+        derivedStateOf {
+            !layoutInfo.isWide && trackListState.firstVisibleItemIndex >= 1
+        }
+    }
+    val showStickyFilterPill = !layoutInfo.isWide && showFilterBar && isScrolledPastHero
+    val topBarTitleAlpha by animateFloatAsState(
+        targetValue = if (isScrolledPastHero) 1f else 0f,
+        label = "album_topbar_title_alpha",
+    )
+    val handleTrackFavoriteClick: (MusicTrack) -> Unit = { track ->
+        if (favoritesOnly && track.isFavorite) {
+            onUnfavoriteTrackInFilter(track)
+        } else {
+            onToggleTrackFavorite(track)
+        }
+    }
+    val handlePlayTrackFromList: (MusicAlbum, MusicTrack) -> Unit = { album, track ->
+        val (queue, index) = resolveAlbumTrackPlaybackQueue(
+            allTracks = currentTrackResult.tracks,
+            presentation = presentation,
+            favoritesOnly = favoritesOnly,
+            clickedTrack = track,
+        )
+        if (queue.isNotEmpty()) {
+            onPlayTrack(album, queue, index)
+        }
+    }
+    val handlePlayFiltered: () -> Unit = {
+        val queue = presentation.visibleTracks
+        if (queue.isNotEmpty()) {
+            onPlayTrack(currentTrackResult.album, queue, 0)
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
@@ -192,8 +245,43 @@ internal fun AlbumDetailSection(
                     end = layoutInfo.horizontalPadding,
                     bottom = 4.dp,
                 ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BackCircleButton(onClick = onReturnHome, contentDescription = Strings.backToHome)
+            if (!layoutInfo.isWide) {
+                Text(
+                    text = currentTrackResult.album.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = AppColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                        .alpha(topBarTitleAlpha),
+                )
+                AnimatedVisibility(
+                    visible = showStickyFilterPill,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    AlbumFilterChip(
+                        label = if (favoritesOnly) Strings.filterFavorited else Strings.albumFilterFavoriteShort,
+                        count = presentation.favoritedCount,
+                        selected = favoritesOnly,
+                        icon = Icons.Filled.Favorite,
+                        isToggle = true,
+                        onClick = {
+                            favoritesOnly = !favoritesOnly
+                            if (currentTrackResult.tracks.isNotEmpty()) {
+                                scope.launch { trackListState.animateScrollToItem(1) }
+                            }
+                        },
+                    )
+                }
+            }
         }
     if (layoutInfo.isWide) {
         Row(
@@ -237,27 +325,45 @@ internal fun AlbumDetailSection(
                     .fillMaxHeight(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding),
             ) {
-                albumTrackItems(
-                    album = currentTrackResult.album,
-                    tracks = currentTrackResult.tracks,
-                    isMultiDisc = isMultiDisc,
-                    discGroups = discGroups,
-                    isPlaybackLoading = isPlaybackLoading,
-                    isFavoriteLoading = isFavoriteLoading,
-                    downloadedTrackKeys = downloadedTrackKeys,
-                    downloadProgress = downloadProgress,
-                    onDownloadTrack = onDownloadTrack,
-                    onDeleteDownloadedTrack = onDeleteDownloadedTrack,
-                    onDownloadAlbum = onDownloadAlbum,
-                    onDeleteDownloadedDisc = onDeleteDownloadedDisc,
-                    onToggleTrackFavorite = onToggleTrackFavorite,
-                    onQueueTrack = onQueueTrack,
-                    onPlayDisc = onPlayDisc,
-                    onQueueDisc = onQueueDisc,
-                    onPlayTrack = onPlayTrack,
-                    onShowTrackInfo = { selectedInfoTrack = it },
-                    nowPlaying = nowPlaying,
-                )
+                if (showFilterBar) {
+                    item(key = "album-filter-bar", contentType = "album-filter-bar") {
+                        AlbumTrackFilterBar(
+                            totalCount = presentation.totalCount,
+                            favoritedCount = presentation.favoritedCount,
+                            favoritesOnly = favoritesOnly,
+                            isPlaybackLoading = isPlaybackLoading,
+                            onSelectFavoritesOnly = { favoritesOnly = it },
+                            onPlayFiltered = handlePlayFiltered,
+                        )
+                    }
+                }
+                if (favoritesOnly && presentation.visibleTracks.isEmpty()) {
+                    item(key = "album-filter-empty", contentType = "album-filter-empty") {
+                        AlbumFavoriteFilterEmptyState(
+                            onShowAll = { favoritesOnly = false },
+                        )
+                    }
+                } else {
+                    albumTrackItems(
+                        album = currentTrackResult.album,
+                        presentation = presentation,
+                        favoritesOnly = favoritesOnly,
+                        isPlaybackLoading = isPlaybackLoading,
+                        downloadedTrackKeys = downloadedTrackKeys,
+                        downloadProgress = downloadProgress,
+                        onDownloadTrack = onDownloadTrack,
+                        onDeleteDownloadedTrack = onDeleteDownloadedTrack,
+                        onDownloadAlbum = onDownloadAlbum,
+                        onDeleteDownloadedDisc = onDeleteDownloadedDisc,
+                        onToggleTrackFavorite = handleTrackFavoriteClick,
+                        onQueueTrack = onQueueTrack,
+                        onPlayDisc = onPlayDisc,
+                        onQueueDisc = onQueueDisc,
+                        onPlayTrack = handlePlayTrackFromList,
+                        onShowTrackInfo = { selectedInfoTrack = it },
+                        nowPlaying = nowPlaying,
+                    )
+                }
             }
         }
     } else {
@@ -290,27 +396,45 @@ internal fun AlbumDetailSection(
                     onDeleteDownloadedAlbum = onDeleteDownloadedAlbum,
                 )
             }
-            albumTrackItems(
-                album = currentTrackResult.album,
-                tracks = currentTrackResult.tracks,
-                isMultiDisc = isMultiDisc,
-                discGroups = discGroups,
-                isPlaybackLoading = isPlaybackLoading,
-                isFavoriteLoading = isFavoriteLoading,
-                downloadedTrackKeys = downloadedTrackKeys,
-                downloadProgress = downloadProgress,
-                onDownloadTrack = onDownloadTrack,
-                onDeleteDownloadedTrack = onDeleteDownloadedTrack,
-                onDownloadAlbum = onDownloadAlbum,
-                onDeleteDownloadedDisc = onDeleteDownloadedDisc,
-                onToggleTrackFavorite = onToggleTrackFavorite,
-                onQueueTrack = onQueueTrack,
-                onPlayDisc = onPlayDisc,
-                onQueueDisc = onQueueDisc,
-                onPlayTrack = onPlayTrack,
-                onShowTrackInfo = { selectedInfoTrack = it },
-                nowPlaying = nowPlaying,
-            )
+            if (showFilterBar) {
+                item(key = "album-filter-bar", contentType = "album-filter-bar") {
+                    AlbumTrackFilterBar(
+                        totalCount = presentation.totalCount,
+                        favoritedCount = presentation.favoritedCount,
+                        favoritesOnly = favoritesOnly,
+                        isPlaybackLoading = isPlaybackLoading,
+                        onSelectFavoritesOnly = { favoritesOnly = it },
+                        onPlayFiltered = handlePlayFiltered,
+                    )
+                }
+            }
+            if (favoritesOnly && presentation.visibleTracks.isEmpty()) {
+                item(key = "album-filter-empty", contentType = "album-filter-empty") {
+                    AlbumFavoriteFilterEmptyState(
+                        onShowAll = { favoritesOnly = false },
+                    )
+                }
+            } else {
+                albumTrackItems(
+                    album = currentTrackResult.album,
+                    presentation = presentation,
+                    favoritesOnly = favoritesOnly,
+                    isPlaybackLoading = isPlaybackLoading,
+                    downloadedTrackKeys = downloadedTrackKeys,
+                    downloadProgress = downloadProgress,
+                    onDownloadTrack = onDownloadTrack,
+                    onDeleteDownloadedTrack = onDeleteDownloadedTrack,
+                    onDownloadAlbum = onDownloadAlbum,
+                    onDeleteDownloadedDisc = onDeleteDownloadedDisc,
+                    onToggleTrackFavorite = handleTrackFavoriteClick,
+                    onQueueTrack = onQueueTrack,
+                    onPlayDisc = onPlayDisc,
+                    onQueueDisc = onQueueDisc,
+                    onPlayTrack = handlePlayTrackFromList,
+                    onShowTrackInfo = { selectedInfoTrack = it },
+                    nowPlaying = nowPlaying,
+                )
+            }
         }
     }
     }
@@ -331,13 +455,276 @@ internal fun AlbumDetailSection(
     }
 }
 
+@Composable
+private fun AlbumTrackFilterBar(
+    totalCount: Int,
+    favoritedCount: Int,
+    favoritesOnly: Boolean,
+    isPlaybackLoading: Boolean,
+    onSelectFavoritesOnly: (Boolean) -> Unit,
+    onPlayFiltered: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val showPlayFiltered = favoritesOnly && favoritedCount > 0
+    Layout(
+        modifier = modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .padding(top = 2.dp, bottom = 8.dp),
+        content = {
+            AlbumFilterChip(
+                label = Strings.albumFilterAll,
+                count = totalCount,
+                selected = !favoritesOnly,
+                onClick = { onSelectFavoritesOnly(false) },
+            )
+            AlbumFilterChip(
+                label = Strings.filterFavorited,
+                count = favoritedCount,
+                selected = favoritesOnly,
+                icon = Icons.Filled.Favorite,
+                onClick = { onSelectFavoritesOnly(true) },
+            )
+            if (showPlayFiltered) {
+                AlbumPlayFilteredPill(
+                    count = favoritedCount,
+                    enabled = !isPlaybackLoading,
+                    onClick = onPlayFiltered,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val hGap = 7.dp.roundToPx()
+        val vGap = 8.dp.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val maxWidth = constraints.maxWidth
+
+        val allChip = placeables[0]
+        val favChip = placeables[1]
+        val playPill = placeables.getOrNull(2)
+
+        val chipsFitOneRow = allChip.width + hGap + favChip.width <= maxWidth
+        val allThreeFitOneRow = playPill != null &&
+            allChip.width + hGap + favChip.width + hGap + playPill.width <= maxWidth
+
+        when {
+            playPill == null && chipsFitOneRow -> {
+                val height = maxOf(allChip.height, favChip.height)
+                layout(maxWidth, height) {
+                    allChip.placeRelative(0, (height - allChip.height) / 2)
+                    favChip.placeRelative(allChip.width + hGap, (height - favChip.height) / 2)
+                }
+            }
+            allThreeFitOneRow -> {
+                val height = maxOf(allChip.height, favChip.height, playPill!!.height)
+                layout(maxWidth, height) {
+                    allChip.placeRelative(0, (height - allChip.height) / 2)
+                    favChip.placeRelative(allChip.width + hGap, (height - favChip.height) / 2)
+                    playPill.placeRelative(
+                        (maxWidth - playPill.width).coerceAtLeast(allChip.width + hGap + favChip.width + hGap),
+                        (height - playPill.height) / 2,
+                    )
+                }
+            }
+            chipsFitOneRow -> {
+                val row1Height = maxOf(allChip.height, favChip.height)
+                val row2Height = playPill!!.height
+                val totalHeight = row1Height + vGap + row2Height
+                layout(maxWidth, totalHeight) {
+                    allChip.placeRelative(0, (row1Height - allChip.height) / 2)
+                    favChip.placeRelative(allChip.width + hGap, (row1Height - favChip.height) / 2)
+                    playPill.placeRelative(0, row1Height + vGap)
+                }
+            }
+            else -> {
+                // Constrained width / large accessibility font: each item wraps independently.
+                val rows = mutableListOf<MutableList<androidx.compose.ui.layout.Placeable>>()
+                var currentRow = mutableListOf<androidx.compose.ui.layout.Placeable>()
+                var currentRowWidth = 0
+                for (p in placeables) {
+                    val needed = if (currentRow.isEmpty()) p.width else hGap + p.width
+                    if (currentRow.isNotEmpty() && currentRowWidth + needed > maxWidth) {
+                        rows += currentRow
+                        currentRow = mutableListOf(p)
+                        currentRowWidth = p.width
+                    } else {
+                        currentRow += p
+                        currentRowWidth += needed
+                    }
+                }
+                if (currentRow.isNotEmpty()) rows += currentRow
+                val rowHeights = rows.map { row -> row.maxOf { it.height } }
+                val totalHeight = rowHeights.sum() + vGap * (rows.size - 1).coerceAtLeast(0)
+                layout(maxWidth, totalHeight) {
+                    var y = 0
+                    rows.forEachIndexed { rowIdx, row ->
+                        val rh = rowHeights[rowIdx]
+                        var x = 0
+                        row.forEach { p ->
+                            p.placeRelative(x, y + (rh - p.height) / 2)
+                            x += p.width + hGap
+                        }
+                        y += rh + vGap
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumFilterChip(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    isToggle: Boolean = false,
+) {
+    val container by animateColorAsState(
+        targetValue = if (selected) KeyColors.Hi else KeyColors.Tonal,
+        label = "album_filter_chip_container",
+    )
+    val content by animateColorAsState(
+        targetValue = if (selected) keyHiInk() else AppColors.TextPrimary,
+        label = "album_filter_chip_content",
+    )
+    val interactionModifier = if (isToggle) {
+        Modifier.toggleable(
+            value = selected,
+            role = Role.Switch,
+            onValueChange = { onClick() },
+        )
+    } else {
+        Modifier.selectable(
+            selected = selected,
+            role = Role.Tab,
+            onClick = onClick,
+        )
+    }
+    Row(
+        modifier = modifier
+            .heightIn(min = 34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(container)
+            .then(interactionModifier)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = content,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Text(
+            text = count.toString(),
+            color = content.copy(alpha = 0.72f),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AlbumPlayFilteredPill(
+    count: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalArtworkPalette.current
+    Row(
+        modifier = modifier
+            .heightIn(min = 34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(KeyColors.TonalPressed)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = null,
+            tint = if (enabled) palette.accent else palette.accent.copy(alpha = 0.45f),
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = Strings.playFilteredTracks(count),
+            color = if (enabled) AppColors.TextPrimary else AppColors.TextPrimary.copy(alpha = 0.45f),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AlbumFavoriteFilterEmptyState(
+    onShowAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 28.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(KeyColors.Tonal),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.FavoriteBorder,
+                contentDescription = null,
+                tint = AppColors.TextTertiary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Text(
+            text = Strings.albumFilterEmptyTitle,
+            color = AppColors.TextPrimary,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = Strings.albumFilterEmptyDesc,
+            color = AppColors.TextTertiary,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(4.dp))
+        LabelKey(
+            text = Strings.albumFilterShowAllTracks,
+            onClick = onShowAll,
+            height = 38.dp,
+            shape = RoundedCornerShape(13.dp),
+        )
+    }
+}
+
 private fun androidx.compose.foundation.lazy.LazyListScope.albumTrackItems(
     album: MusicAlbum,
-    tracks: List<MusicTrack>,
-    isMultiDisc: Boolean,
-    discGroups: List<AlbumDiscGroup<MusicTrack>>,
+    presentation: AlbumTrackPresentation,
+    favoritesOnly: Boolean,
     isPlaybackLoading: Boolean,
-    isFavoriteLoading: Boolean,
     downloadedTrackKeys: Set<String>,
     downloadProgress: Map<String, Float>,
     onDownloadTrack: (MusicTrack) -> Unit,
@@ -352,21 +739,19 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumTrackItems(
     onShowTrackInfo: (MusicTrack) -> Unit,
     nowPlaying: NowPlayingMarker?,
 ) {
-    if (!isMultiDisc) {
+    if (!presentation.isMultiDisc) {
         itemsIndexed(
-            items = tracks,
-            key = { index, track -> track.ratingKey ?: index },
+            items = presentation.singleDiscItems,
+            key = { _, item -> item.stableKey },
             contentType = { _, _ -> "album-track" },
-        ) { index, track ->
-            val displayNumber = (track.trackNumber?.takeIf { it > 0 } ?: (index + 1)).toString()
+        ) { index, item ->
             Box(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                 AlbumTrackRow(
                     index = index,
-                    displayNumber = displayNumber,
+                    displayNumber = item.displayNumber,
                     album = album,
-                    track = track,
+                    track = item.track,
                     isPlaybackLoading = isPlaybackLoading,
-                    isFavoriteLoading = isFavoriteLoading,
                     downloadedTrackKeys = downloadedTrackKeys,
                     downloadProgress = downloadProgress,
                     onDownloadTrack = onDownloadTrack,
@@ -375,14 +760,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumTrackItems(
                     onQueueTrack = onQueueTrack,
                     onPlayTrack = onPlayTrack,
                     onShowTrackInfo = onShowTrackInfo,
-                    nowPlaying = nowPlaying?.takeIf { it.matches(track) },
+                    nowPlaying = nowPlaying?.takeIf { it.matches(item.track) },
                 )
             }
         }
         return
     }
 
-    discGroups.forEachIndexed { groupIndex, discGroup ->
+    presentation.discGroups.forEachIndexed { groupIndex, filteredDiscGroup ->
+        val discGroup = filteredDiscGroup.toAlbumDiscGroup()
         item(
             key = "disc-header-${discGroup.discNumber}",
             contentType = "album-disc-header",
@@ -391,6 +777,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumTrackItems(
                 album = album,
                 discGroup = discGroup,
                 isFirstDisc = groupIndex == 0,
+                isFiltered = favoritesOnly,
                 isPlaybackLoading = isPlaybackLoading,
                 downloadedTrackKeys = downloadedTrackKeys,
                 onPlayDisc = { onPlayDisc(album, discGroup) },
@@ -400,20 +787,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumTrackItems(
             )
         }
         itemsIndexed(
-            items = discGroup.tracks,
-            key = { index, track -> "d${discGroup.discNumber}:${track.ratingKey ?: index}" },
+            items = filteredDiscGroup.items,
+            key = { _, item -> item.stableKey },
             contentType = { _, _ -> "album-track" },
-        ) { indexInDisc, track ->
-            // Multi-disc albums restart track numbers from 1 per disc on compact mobile rows.
-            val displayNumber = (indexInDisc + 1).toString()
+        ) { indexInDisc, item ->
             Box(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                 AlbumTrackRow(
                     index = indexInDisc,
-                    displayNumber = displayNumber,
+                    displayNumber = item.displayNumber,
                     album = album,
-                    track = track,
+                    track = item.track,
                     isPlaybackLoading = isPlaybackLoading,
-                    isFavoriteLoading = isFavoriteLoading,
                     downloadedTrackKeys = downloadedTrackKeys,
                     downloadProgress = downloadProgress,
                     onDownloadTrack = onDownloadTrack,
@@ -422,7 +806,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.albumTrackItems(
                     onQueueTrack = onQueueTrack,
                     onPlayTrack = onPlayTrack,
                     onShowTrackInfo = onShowTrackInfo,
-                    nowPlaying = nowPlaying?.takeIf { it.matches(track) },
+                    nowPlaying = nowPlaying?.takeIf { it.matches(item.track) },
                 )
             }
         }
@@ -434,6 +818,7 @@ private fun AlbumDiscHeaderRow(
     album: MusicAlbum,
     discGroup: AlbumDiscGroup<MusicTrack>,
     isFirstDisc: Boolean,
+    isFiltered: Boolean,
     isPlaybackLoading: Boolean,
     downloadedTrackKeys: Set<String>,
     onPlayDisc: () -> Unit,
@@ -449,9 +834,12 @@ private fun AlbumDiscHeaderRow(
             downloadedTrackKeys.containsDownloadedTrack(track.sourceId, track.ratingKey)
         }
     }
-    val metaText = remember(discGroup.tracks.size, discGroup.totalDurationMillis) {
+    val metaText = remember(discGroup.tracks.size, discGroup.totalDurationMillis, isFiltered) {
         buildString {
-            append(Strings.tracks(discGroup.tracks.size))
+            append(
+                if (isFiltered) Strings.albumFilteredDiscCount(discGroup.tracks.size)
+                else Strings.tracks(discGroup.tracks.size)
+            )
             if (discGroup.totalDurationMillis > 0L) {
                 append(" · ")
                 append(formatDuration(discGroup.totalDurationMillis))
@@ -988,7 +1376,6 @@ private fun AlbumTrackRow(
     album: MusicAlbum,
     track: MusicTrack,
     isPlaybackLoading: Boolean,
-    isFavoriteLoading: Boolean,
     downloadedTrackKeys: Set<String> = emptySet(),
     downloadProgress: Map<String, Float> = emptyMap(),
     onDownloadTrack: (MusicTrack) -> Unit = {},
@@ -1124,7 +1511,6 @@ private fun AlbumTrackRow(
                 Key(
                     onClick = { onToggleTrackFavorite(track) },
                     style = KeyStyle.Bare,
-                    enabled = !isFavoriteLoading,
                     modifier = Modifier.size(44.dp),
                     contentDescription = if (track.isFavorite) Strings.favorited else Strings.notFavorited,
                 ) {

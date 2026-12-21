@@ -913,6 +913,24 @@ fun MusicBridgeApp(
                             onArtistClick = state::openArtistLink,
                             onToggleAlbumFavorite = state::toggleAlbumFavorite,
                             onToggleTrackFavorite = state::toggleTrackFavorite,
+                            onUnfavoriteTrackInFilter = { track ->
+                                state.setTrackFavorite(
+                                    track = track,
+                                    targetFavorite = false,
+                                    suppressActionMessage = true,
+                                )
+                                state.notifyPlaylist(
+                                    message = Strings.albumTrackUnfavoritedNotice(track.title),
+                                    actionLabel = Strings.undo,
+                                    onAction = {
+                                        state.setTrackFavorite(
+                                            track = track,
+                                            targetFavorite = true,
+                                            suppressActionMessage = true,
+                                        )
+                                    },
+                                )
+                            },
                             onQueueAlbum = state::enqueueAlbum,
                             onQueueTrack = state::enqueueTrack,
                             onPlayAlbum = { albumTrackResult: AlbumTracksResult ->
@@ -928,21 +946,13 @@ fun MusicBridgeApp(
                                     label = "${album.title} · ${Strings.discLabel(discGroup.discNumber)}",
                                 )
                             },
-                            onPlayTrack = { album: MusicAlbum, track: MusicTrack ->
-                                val currentTrackResult = state.trackResult
-                                if (
-                                    currentTrackResult != null &&
-                                    currentTrackResult.album.ratingKey == album.ratingKey &&
-                                    currentTrackResult.album.sourceId == album.sourceId
-                                ) {
-                                    val trackIndex = currentTrackResult.tracks
-                                        .indexOfFirst {
-                                            it.ratingKey == track.ratingKey && it.sourceId == track.sourceId
-                                        }
-                                        .coerceAtLeast(0)
-                                    state.startSingleTrackPlayback(album, currentTrackResult.tracks, trackIndex)
-                                } else {
-                                    state.startSingleTrackPlayback(album, listOf(track), 0)
+                            onPlayTrack = { album: MusicAlbum, queueTracks: List<MusicTrack>, startIndex: Int ->
+                                if (queueTracks.isNotEmpty()) {
+                                    state.startSingleTrackPlayback(
+                                        album = album,
+                                        tracks = queueTracks,
+                                        trackIndex = startIndex.coerceIn(0, queueTracks.lastIndex),
+                                    )
                                 }
                             },
                             loadTrackWorks = state::fetchTrackWorks,
